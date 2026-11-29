@@ -1,2 +1,0 @@
-ALTER TABLE `orders` MODIFY COLUMN `fulfillmentStatus` enum('pending','processing','accepted','fulfilled','failed') NOT NULL DEFAULT 'pending';--> statement-breakpoint
-ALTER TABLE `orders` MODIFY COLUMN `status` enum('pending_payment','paid','processing','accepted','fulfilled','failed','refunded') NOT NULL DEFAULT 'pending_payment';

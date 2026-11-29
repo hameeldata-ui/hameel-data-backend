@@ -1,3 +1,4 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { settlementTransactions, settlementWallets, settlementWithdrawals } from "../drizzle/schema";
 
@@ -26,7 +27,7 @@ export type SettlementLedgerInput = {
 };
 
 function asInsertId(result: unknown): number {
-  return Number((result as [{ insertId: number }])[0]?.insertId ?? 0);
+  return Number(insertedId(result) ?? 0);
 }
 
 function newSettlementReference(prefix: string) {
@@ -56,7 +57,7 @@ export async function creditSettlementWalletTx(tx: SettlementTx, input: Settleme
   await tx.execute(sql`UPDATE ${settlementWallets} SET ${settlementWallets.balanceKobo} = ${settlementWallets.balanceKobo} + ${input.amountKobo} WHERE ${settlementWallets.id} = ${wallet.id} AND ${settlementWallets.status} = 'active'`);
   const [updatedWallet] = await tx.select().from(settlementWallets).where(eq(settlementWallets.id, wallet.id)).limit(1);
   if (!updatedWallet) throw new Error("The Settlement Wallet could not be refreshed.");
-  const result = await tx.insert(settlementTransactions).values({
+  await tx.insert(settlementTransactions).values({
     settlementWalletId: wallet.id,
     type: "credit",
     direction: "credit",
@@ -69,8 +70,7 @@ export async function creditSettlementWalletTx(tx: SettlementTx, input: Settleme
     relatedPaymentId: input.relatedPaymentId ?? null,
     relatedOrderId: input.relatedOrderId ?? null,
   });
-  const id = asInsertId(result);
-  const [transaction] = await tx.select().from(settlementTransactions).where(eq(settlementTransactions.id, id)).limit(1);
+  const [transaction] = await tx.select().from(settlementTransactions).where(eq(settlementTransactions.idempotencyKey, input.idempotencyKey)).limit(1);
   if (!transaction) throw new Error("The Settlement Wallet credit could not be persisted.");
   return { transaction, created: true };
 }
@@ -83,10 +83,10 @@ export async function debitSettlementWalletTx(tx: SettlementTx, input: Settlemen
   const wallet = await ensureSettlementWalletTx(tx);
   if (wallet.status !== "active") throw new Error("The Settlement Wallet is unavailable.");
   const result = (await tx.execute(sql`UPDATE ${settlementWallets} SET ${settlementWallets.balanceKobo} = ${settlementWallets.balanceKobo} - ${input.amountKobo} WHERE ${settlementWallets.id} = ${wallet.id} AND ${settlementWallets.status} = 'active' AND ${settlementWallets.balanceKobo} >= ${input.amountKobo}`)) as unknown as [{ affectedRows?: number }];
-  if ((result[0]?.affectedRows ?? 0) !== 1) throw new Error("Insufficient Settlement Wallet balance.");
+  if ((affectedRows(result) ?? 0) !== 1) throw new Error("Insufficient Settlement Wallet balance.");
   const [updatedWallet] = await tx.select().from(settlementWallets).where(eq(settlementWallets.id, wallet.id)).limit(1);
   if (!updatedWallet) throw new Error("The Settlement Wallet could not be refreshed.");
-  const ledgerResult = await tx.insert(settlementTransactions).values({
+  await tx.insert(settlementTransactions).values({
     settlementWalletId: wallet.id,
     type: "debit",
     direction: "debit",
@@ -99,8 +99,7 @@ export async function debitSettlementWalletTx(tx: SettlementTx, input: Settlemen
     relatedPaymentId: input.relatedPaymentId ?? null,
     relatedOrderId: input.relatedOrderId ?? null,
   });
-  const id = asInsertId(ledgerResult);
-  const [transaction] = await tx.select().from(settlementTransactions).where(eq(settlementTransactions.id, id)).limit(1);
+  const [transaction] = await tx.select().from(settlementTransactions).where(eq(settlementTransactions.idempotencyKey, input.idempotencyKey)).limit(1);
   if (!transaction) throw new Error("The Settlement Wallet debit could not be persisted.");
   return { transaction, created: true };
 }

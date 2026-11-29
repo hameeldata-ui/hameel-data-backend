@@ -1,3 +1,4 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import { randomBytes, randomInt, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { and, eq } from "drizzle-orm";
@@ -127,8 +128,8 @@ export async function registerLocalCustomer(input: { email: string; phoneNumber?
   } else {
     const openId = challenge?.openId || `local_${randomUUID()}`;
     await db.transaction(async tx => {
-      const result = await tx.insert(users).values({ openId, name, email, passwordHash, loginMethod: "local", phoneVerified: Boolean(phoneNumber && input.phoneVerified) });
-      userId = Number(result[0].insertId);
+      const result = await tx.insert(users).values({ openId, name, email, passwordHash, loginMethod: "local", phoneVerified: Boolean(phoneNumber && input.phoneVerified) }).returning({ id: users.id });
+      userId = Number(insertedId(result));
       await tx.insert(profiles).values({ userId, fullName: name, phoneNumber, email });
       await tx.insert(wallets).values({ userId, balanceKobo: 0 });
     });

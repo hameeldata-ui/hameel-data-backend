@@ -1,3 +1,4 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import { and, desc, eq, or, sql } from "drizzle-orm";
 import {
   profiles,
@@ -137,7 +138,7 @@ export async function createInternalWalletTransfer(input: InternalTransferInput)
         AND ${walletBalanceBuckets.status} = 'active'
         AND ${walletBalanceBuckets.balanceKobo} >= ${input.amountKobo}
     `)) as unknown as [{ affectedRows?: number }];
-    if ((debitResult[0]?.affectedRows ?? 0) !== 1) throw new BusinessRuleError("Insufficient HAMEEL DATA Wallet balance.");
+    if ((affectedRows(debitResult) ?? 0) !== 1) throw new BusinessRuleError("Insufficient HAMEEL DATA Wallet balance.");
 
     await tx.execute(sql`
       UPDATE ${walletBalanceBuckets}
@@ -158,8 +159,8 @@ export async function createInternalWalletTransfer(input: InternalTransferInput)
       idempotencyKey: input.idempotencyKey,
       amountKobo: input.amountKobo,
       status: "pending",
-    });
-    transferId = Number((transferResult as unknown as [{ insertId: number }])[0]?.insertId);
+    }).returning({ id: walletInternalTransfers.id });
+    transferId = Number(insertedId(transferResult));
 
     const debitTransaction = await tx.insert(walletBucketTransactions).values({
       bucketId: senderBucket.id,
@@ -174,7 +175,7 @@ export async function createInternalWalletTransfer(input: InternalTransferInput)
       idempotencyKey: `${input.idempotencyKey}:out`,
       narration: `Transfer to ${recipientPhoneNumber}`,
       relatedUserId: recipientProfile.userId,
-    });
+    }).returning({ id: walletBucketTransactions.id });
     const creditTransaction = await tx.insert(walletBucketTransactions).values({
       bucketId: recipientBucket.id,
       userId: recipientProfile.userId,
@@ -188,10 +189,10 @@ export async function createInternalWalletTransfer(input: InternalTransferInput)
       idempotencyKey: `${input.idempotencyKey}:in`,
       narration: `Transfer from HAMEEL DATA user ${input.senderUserId}`,
       relatedUserId: input.senderUserId,
-    });
+    }).returning({ id: walletBucketTransactions.id });
 
-    const senderTransactionId = Number((debitTransaction as unknown as [{ insertId: number }])[0]?.insertId);
-    const recipientTransactionId = Number((creditTransaction as unknown as [{ insertId: number }])[0]?.insertId);
+    const senderTransactionId = Number(insertedId(debitTransaction));
+    const recipientTransactionId = Number(insertedId(creditTransaction));
     await tx
       .update(walletInternalTransfers)
       .set({ status: "completed", senderTransactionId, recipientTransactionId, completedAt: new Date() })

@@ -1,3 +1,4 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import { fulfillmentRecords, notificationPreferences, notifications, orders, walletTransactions, withdrawals } from "../drizzle/schema";
 import { getDb } from "./db";
@@ -58,7 +59,7 @@ async function materializeCustomerNotifications(userId: number, generated: Custo
     reference: item.reference,
     idempotencyKey: item.id,
     isRead: false,
-  }))).onDuplicateKeyUpdate({ set: { title: sql`VALUES(title)`, message: sql`VALUES(message)`, status: sql`VALUES(status)`, reference: sql`VALUES(reference)` } });
+  }))).onConflictDoUpdate({ target: notifications.idempotencyKey, set: { title: sql`excluded.title`, message: sql`excluded.message`, status: sql`excluded.status`, reference: sql`excluded.reference` } });
 }
 
 export async function archiveOldCustomerNotifications(userId: number, retentionDays = 180) {
@@ -66,7 +67,7 @@ export async function archiveOldCustomerNotifications(userId: number, retentionD
   if (!db) return 0;
   const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
   const result = await db.update(notifications).set({ archivedAt: new Date() }).where(and(eq(notifications.userId, userId), eq(notifications.isRead, true), isNull(notifications.archivedAt), lt(notifications.createdAt, cutoff)));
-  return Number(result[0]?.affectedRows ?? 0);
+  return Number(affectedRows(result) ?? 0);
 }
 
 export async function listCustomerNotifications(userId: number) {
@@ -109,7 +110,7 @@ export async function getNotificationPreferences(userId: number) {
 export async function setNotificationSound(userId: number, soundEnabled: boolean) {
   const db = await getDb();
   if (!db) throw new Error("Database is not configured.");
-  await db.insert(notificationPreferences).values({ userId, soundEnabled }).onDuplicateKeyUpdate({ set: { soundEnabled } });
+  await db.insert(notificationPreferences).values({ userId, soundEnabled }).onConflictDoUpdate({ target: notificationPreferences.userId, set: { soundEnabled } });
   return { soundEnabled };
 }
 

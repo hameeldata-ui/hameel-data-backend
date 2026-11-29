@@ -1,3 +1,4 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import { and, asc, eq, inArray, lte, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { billOrders, fulfillmentRecords, orders, providerLocks, providerQueueSettings, purchaseQueueJobs } from "../drizzle/schema";
@@ -137,8 +138,8 @@ export async function enqueueCheapDataHubPurchase(orderId: number) {
   const [existing] = await db.select({ id: purchaseQueueJobs.id, status: purchaseQueueJobs.status }).from(purchaseQueueJobs).where(eq(purchaseQueueJobs.orderId, order.id)).limit(1);
   if (existing) return { queued: true as const, duplicate: true as const, jobId: existing.id, status: existing.status };
   try {
-    const inserted = await db.insert(purchaseQueueJobs).values({ provider: CHEAPDATAHUB_QUEUE_PROVIDER, orderId: order.id, orderReference: order.reference, idempotencyKey, status: "queued", nextAttemptAt: new Date() });
-    const jobId = Number((inserted as unknown as [{ insertId: number }])[0]?.insertId);
+    const inserted = await db.insert(purchaseQueueJobs).values({ provider: CHEAPDATAHUB_QUEUE_PROVIDER, orderId: order.id, orderReference: order.reference, idempotencyKey, status: "queued", nextAttemptAt: new Date() }).returning({ id: purchaseQueueJobs.id });
+    const jobId = Number(insertedId(inserted));
     return { queued: true as const, duplicate: false as const, jobId, status: "queued" as const };
   } catch {
     const [raceWinner] = await db.select({ id: purchaseQueueJobs.id, status: purchaseQueueJobs.status }).from(purchaseQueueJobs).where(eq(purchaseQueueJobs.orderId, order.id)).limit(1);
@@ -153,8 +154,8 @@ async function ensureProviderLock(db: NonNullable<Awaited<ReturnType<typeof getD
 
 async function acquireProviderLock(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, token: string) {
   await ensureProviderLock(db);
-  const result = await db.execute(sql`UPDATE ${providerLocks} SET ${providerLocks.lockToken} = ${token}, ${providerLocks.lockedUntil} = DATE_ADD(NOW(), INTERVAL 5 MINUTE) WHERE ${providerLocks.provider} = ${CHEAPDATAHUB_QUEUE_PROVIDER} AND (${providerLocks.lockedUntil} IS NULL OR ${providerLocks.lockedUntil} < NOW())`);
-  return Number((result as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0) === 1;
+  const result = await db.execute(sql`UPDATE ${providerLocks} SET ${providerLocks.lockToken} = ${token}, ${providerLocks.lockedUntil} = CURRENT_TIMESTAMP + INTERVAL '5 minutes' WHERE ${providerLocks.provider} = ${CHEAPDATAHUB_QUEUE_PROVIDER} AND (${providerLocks.lockedUntil} IS NULL OR ${providerLocks.lockedUntil} < NOW())`);
+  return Number(affectedRows(result) ?? 0) === 1;
 }
 
 async function releaseProviderLock(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, token: string) {
@@ -165,7 +166,7 @@ async function claimJob(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, now:
   const [candidate] = await db.select().from(purchaseQueueJobs).where(and(eq(purchaseQueueJobs.provider, CHEAPDATAHUB_QUEUE_PROVIDER), eq(purchaseQueueJobs.status, "queued"), lte(purchaseQueueJobs.nextAttemptAt, now))).orderBy(asc(purchaseQueueJobs.nextAttemptAt), asc(purchaseQueueJobs.id)).limit(1);
   if (!candidate) return null;
   const result = await db.update(purchaseQueueJobs).set({ status: "processing", lockedBy: workerId, lockedAt: now, attemptCount: sql`${purchaseQueueJobs.attemptCount} + 1` }).where(and(eq(purchaseQueueJobs.id, candidate.id), eq(purchaseQueueJobs.status, "queued")));
-  if (Number((result as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0) !== 1) return null;
+  if (Number(affectedRows(result) ?? 0) !== 1) return null;
   return { ...candidate, attemptCount: candidate.attemptCount + 1 };
 }
 
@@ -236,7 +237,7 @@ async function processOneCheapDataHubAirtime(db: NonNullable<Awaited<ReturnType<
   if (retryState.retryAt && retryState.retryAt.getTime() > Date.now()) return { processed: false as const };
   const attemptCount = retryState.attemptCount + 1;
   const claimed = await db.update(billOrders).set({ fulfillmentStatus: "processing", providerResponse: JSON.stringify({ provider: CHEAPDATAHUB_QUEUE_PROVIDER, mode: "live", providerCalled: false, workerId, attemptCount, message: "Airtime queued for provider submission." }) }).where(and(eq(billOrders.id, bill.id), eq(billOrders.paymentStatus, "paid"), eq(billOrders.fulfillmentStatus, "pending")));
-  if (Number((claimed as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0) !== 1) return { processed: false as const };
+  if (Number(affectedRows(claimed) ?? 0) !== 1) return { processed: false as const };
   const providerId = airtimeProviderId(bill.network);
   if (!providerId) {
     await db.update(billOrders).set({ fulfillmentStatus: "failed", failureReason: "CheapDataHub Airtime provider ID is not configured for this network.", providerResponse: JSON.stringify({ provider: CHEAPDATAHUB_QUEUE_PROVIDER, mode: "live", providerCalled: false, outcome: "configuration_blocked" }) }).where(eq(billOrders.id, bill.id));

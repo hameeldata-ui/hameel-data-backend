@@ -1,1 +1,0 @@
-ALTER TABLE `payments` MODIFY COLUMN `provider` enum('wallet','paystack','monnify') NOT NULL;

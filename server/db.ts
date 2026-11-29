@@ -1,5 +1,7 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/mysql2";
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
 import {
   adminUsers,
   dataPlans,
@@ -33,13 +35,15 @@ import { type ServiceChargeType } from "./serviceCharges";
 import { calculatePaystackTotalKobo, calculateWalletTotalKobo } from "../shared/paymentFees";
 
 let _db: ReturnType<typeof drizzle> | null = null;
+let _sqlClient: ReturnType<typeof postgres> | null = null;
 
 export class BusinessRuleError extends Error {}
 
 export async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _sqlClient = postgres(process.env.DATABASE_URL, { max: 10, idle_timeout: 20, connect_timeout: 10, prepare: false });
+      _db = drizzle(_sqlClient);
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
       _db = null;
@@ -83,7 +87,7 @@ export async function upsertUser(user: InsertUser): Promise<void> {
     updateSet.role = "admin";
   }
 
-  await db.insert(users).values(values).onDuplicateKeyUpdate({ set: updateSet });
+  await db.insert(users).values(values).onConflictDoUpdate({ target: users.openId, set: updateSet });
 }
 
 export async function getUserByOpenId(openId: string) {
@@ -103,11 +107,11 @@ export async function ensureCustomerAccount(user: {
     await tx
       .insert(profiles)
       .values({ userId: user.id, fullName: user.name ?? null, email: user.email ?? null })
-      .onDuplicateKeyUpdate({ set: { userId: sql`${profiles.userId}` } });
+      .onConflictDoUpdate({ target: profiles.userId, set: { userId: profiles.userId } });
     await tx
       .insert(wallets)
       .values({ userId: user.id })
-      .onDuplicateKeyUpdate({ set: { userId: sql`${wallets.userId}` } });
+      .onConflictDoUpdate({ target: wallets.userId, set: { userId: wallets.userId } });
   });
   return getCustomerAccount(user.id);
 }
@@ -310,7 +314,7 @@ export async function createWalletDataOrder(input: {
         if (!debitSources.length) throw new BusinessRuleError("Your combined wallet is unavailable.");
         for (const item of debitSources) {
           const debitResult = await tx.execute(sql`UPDATE ${walletBalanceBuckets} SET ${walletBalanceBuckets.balanceKobo} = ${walletBalanceBuckets.balanceKobo} - ${item.amountKobo} WHERE ${walletBalanceBuckets.id} = ${item.bucket.id} AND ${walletBalanceBuckets.status} = 'active' AND ${walletBalanceBuckets.balanceKobo} >= ${item.amountKobo}`) as unknown as [{ affectedRows?: number }];
-          if (Number(debitResult[0]?.affectedRows ?? 0) !== 1) throw new BusinessRuleError("Your combined wallet balance changed. Please try this order again.");
+          if (Number(affectedRows(debitResult) ?? 0) !== 1) throw new BusinessRuleError("Your combined wallet balance changed. Please try this order again.");
           const [updatedBucket] = await tx.select().from(walletBalanceBuckets).where(eq(walletBalanceBuckets.id, item.bucket.id)).limit(1);
           if (!updatedBucket) throw new BusinessRuleError("Wallet balance could not be refreshed.");
           await tx.insert(walletBucketTransactions).values({ bucketId: item.bucket.id, userId: input.userId, source: item.source, type: "purchase", direction: "debit", status: "completed", amountKobo: item.amountKobo, balanceAfterKobo: updatedBucket.balanceKobo, reference: item.source === "monnify" ? createReference("MNF") : transactionReference, idempotencyKey: `wallet:data:${input.idempotencyKey}:${item.source}`, narration: `${plan.network} ${plan.dataSize} data purchase from ${item.source === "monnify" ? "Monnify Wallet" : "HAMEEL DATA Wallet"}` });
@@ -319,11 +323,11 @@ export async function createWalletDataOrder(input: {
         const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, input.userId)).limit(1);
         if (!wallet || wallet.status !== "active") throw new BusinessRuleError("Your wallet is unavailable. Please contact support.");
         const debitResult = await tx.execute(sql`UPDATE ${wallets} SET ${wallets.balanceKobo} = ${wallets.balanceKobo} - ${walletTotalKobo} WHERE ${wallets.id} = ${wallet.id} AND ${wallets.status} = 'active' AND ${wallets.balanceKobo} >= ${walletTotalKobo}`) as unknown as [{ affectedRows?: number }];
-        if (Number(debitResult[0]?.affectedRows ?? 0) !== 1) throw new BusinessRuleError("Insufficient wallet balance.");
+        if (Number(affectedRows(debitResult) ?? 0) !== 1) throw new BusinessRuleError("Insufficient wallet balance.");
         const [updatedWallet] = await tx.select().from(wallets).where(eq(wallets.id, wallet.id)).limit(1);
         if (!updatedWallet) throw new BusinessRuleError("Your wallet could not be refreshed.");
-        const transactionResult = await tx.insert(walletTransactions).values({ walletId: wallet.id, userId: input.userId, type: "purchase", direction: "debit", status: "completed", amountKobo: walletTotalKobo, balanceAfterKobo: updatedWallet.balanceKobo, reference: transactionReference, idempotencyKey: `wallet:${input.idempotencyKey}`, narration: `${plan.network} ${plan.dataSize} data purchase` });
-        walletTransactionId = Number((transactionResult as unknown as [{ insertId: number }])[0]?.insertId);
+        const transactionResult = await tx.insert(walletTransactions).values({ walletId: wallet.id, userId: input.userId, type: "purchase", direction: "debit", status: "completed", amountKobo: walletTotalKobo, balanceAfterKobo: updatedWallet.balanceKobo, reference: transactionReference, idempotencyKey: `wallet:${input.idempotencyKey}`, narration: `${plan.network} ${plan.dataSize} data purchase` }).returning({ id: walletTransactions.id });
+        walletTransactionId = Number(insertedId(transactionResult));
       }
       const [admin] = await tx.select({ id: users.id }).from(users).where(and(eq(users.openId, ENV.ownerOpenId), eq(users.role, "admin"))).limit(1);
       if (!admin) throw new BusinessRuleError("The HAMEEL DATA admin wallet is not configured.");
@@ -360,8 +364,8 @@ export async function createWalletDataOrder(input: {
         fulfillmentStatus: "pending",
         status: "paid",
         paidAt: new Date(),
-      });
-      createdOrderId = Number((orderResult as unknown as [{ insertId: number }])[0]?.insertId);
+      }).returning({ id: orders.id });
+      createdOrderId = Number(insertedId(orderResult));
       await tx.insert(payments).values({
         userId: input.userId,
         orderId: createdOrderId,
@@ -408,8 +412,8 @@ export async function claimFulfillment(orderId: number, mode: "mock" | "live", r
       idempotencyKey: `fulfillment:${order.reference}`,
       status: "processing",
       requestPayload: JSON.stringify(requestPayload ?? { plan: order.providerBundleId, network: order.network, mobileNumber: order.recipientPhoneNumber }),
-    });
-    const fulfillmentId = Number((recordResult as unknown as [{ insertId: number }])[0]?.insertId);
+    }).returning({ id: fulfillmentRecords.id });
+    const fulfillmentId = Number(insertedId(recordResult));
     await tx.update(orders).set({ status: "processing", fulfillmentStatus: "processing" }).where(eq(orders.id, order.id));
     claimed = { order, fulfillmentId };
   });
@@ -444,7 +448,7 @@ export async function completeFulfillment(input: {
         fulfilledAt: input.deliveryStatus === "confirmed" ? new Date() : null,
       })
       .where(and(eq(fulfillmentRecords.id, input.fulfillmentId), inArray(fulfillmentRecords.status, ["processing", "accepted"])));
-    const fulfillmentChanged = Number((fulfillmentUpdate as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0) === 1;
+    const fulfillmentChanged = Number(affectedRows(fulfillmentUpdate) ?? 0) === 1;
     if (!fulfillmentChanged) return;
 
     if (input.deliveryStatus === "confirmed") {
@@ -504,8 +508,8 @@ export async function completeFulfillment(input: {
             reference: walletRefundReference(order.reference),
             idempotencyKey: refundKey,
             narration: `Refund for failed data order ${order.reference}`,
-          });
-          restoreWalletTransactionId = Number((refundResult as unknown as [{ insertId: number }])[0]?.insertId);
+          }).returning({ id: walletTransactions.id });
+          restoreWalletTransactionId = Number(insertedId(refundResult));
         }
         await tx.update(payments).set({ status: "reversed" }).where(and(eq(payments.orderId, order.id), eq(payments.provider, "wallet"), eq(payments.purpose, "data_order"), eq(payments.status, "verified")));
       }
@@ -557,8 +561,8 @@ export async function recoverFailedWalletOrderRefund(orderReference: string) {
       reference: walletRefundReference(order.reference),
       idempotencyKey: refundKey,
       narration: `Refund for failed data order ${order.reference}`,
-    });
-    const refundId = Number((refundResult as unknown as [{ insertId: number }])[0]?.insertId);
+    }).returning({ id: walletTransactions.id });
+    const refundId = Number(insertedId(refundResult));
     const [refund] = await tx.select().from(walletTransactions).where(eq(walletTransactions.id, refundId)).limit(1);
     if (!refund) throw new BusinessRuleError("The refund ledger entry could not be read after insertion.");
 
@@ -573,7 +577,7 @@ export async function ensureAdminUser(userId: number) {
   await db
     .insert(adminUsers)
     .values({ userId, role: "owner", isActive: true })
-    .onDuplicateKeyUpdate({ set: { isActive: true } });
+    .onConflictDoUpdate({ target: adminUsers.userId, set: { isActive: true } });
 }
 
 export async function getAdminOverview() {
@@ -779,7 +783,7 @@ export async function createRefundReviewLogIfNotExists(input: RefundReviewInput)
     amountKobo: input.amountKobo,
     status: "pending_review",
     createdBySystem: true,
-  }).onDuplicateKeyUpdate({ set: { id: sql`${refundReviewLogs.id}` } });
+  }).onConflictDoNothing({ target: refundReviewLogs.id });
   await db.insert(fulfillmentProviderEvents).values({
     eventId: id,
     provider: "refund-review",
@@ -789,7 +793,7 @@ export async function createRefundReviewLogIfNotExists(input: RefundReviewInput)
     outcome: "failed",
     payload: JSON.stringify({ action: "created", orderType: input.orderType, amountKobo: input.amountKobo }),
     processedAt: new Date(),
-  }).onDuplicateKeyUpdate({ set: { eventId: sql`${fulfillmentProviderEvents.eventId}` } });
+  }).onConflictDoNothing({ target: fulfillmentProviderEvents.eventId });
   const [created] = await db.select().from(refundReviewLogs).where(eq(refundReviewLogs.id, id)).limit(1);
   return created;
 }
@@ -849,7 +853,7 @@ export async function resolveRefundReview(input: { logId: string; decision: "app
     outcome: "unknown",
     payload: JSON.stringify({ action: "updated", decision: input.decision, adminNotes: input.adminNotes }),
     processedAt: new Date(),
-  }).onDuplicateKeyUpdate({ set: { eventId: sql`${fulfillmentProviderEvents.eventId}` } });
+  }).onConflictDoNothing({ target: fulfillmentProviderEvents.eventId });
   const [updated] = await db.select().from(refundReviewLogs).where(eq(refundReviewLogs.id, input.logId)).limit(1);
   return updated;
 }
@@ -925,8 +929,8 @@ export async function createDataPlan(input: {
     providerCostKobo: input.providerCostNaira * 100,
     providerCostVerified: false,
     isActive: input.isActive,
-  });
-  const [plan] = await db.select().from(dataPlans).where(eq(dataPlans.id, Number(result[0].insertId))).limit(1);
+  }).returning({ id: dataPlans.id });
+  const [plan] = await db.select().from(dataPlans).where(eq(dataPlans.id, Number(insertedId(result)))).limit(1);
   if (!plan) throw new BusinessRuleError("Data plan was created but could not be refreshed.");
   return plan;
 }
@@ -1185,8 +1189,8 @@ export async function initiatePaystackDataOrder(input: {
         paymentStatus: "pending",
         fulfillmentStatus: "pending",
         status: "pending_payment",
-      });
-      orderId = Number((orderResult as unknown as [{ insertId: number }])[0]?.insertId);
+      }).returning({ id: orders.id });
+      orderId = Number(insertedId(orderResult));
       await tx.insert(payments).values({
         userId: input.userId,
         orderId,
@@ -1304,8 +1308,8 @@ export async function initiateMonnifyDataOrder(input: {
         paymentStatus: "pending",
         fulfillmentStatus: "pending",
         status: "pending_payment",
-      });
-      orderId = Number((orderResult as unknown as [{ insertId: number }])[0]?.insertId);
+      }).returning({ id: orders.id });
+      orderId = Number(insertedId(orderResult));
       await tx.insert(payments).values({
         userId: input.userId,
         orderId,
@@ -1366,7 +1370,7 @@ export async function verifyAndCreditPaystackTopup(userId: number, reference: st
       WHERE ${payments.id} = ${payment.id}
         AND ${payments.status} = 'initialized'
     `)) as unknown as [{ affectedRows?: number }];
-    if ((verificationResult[0]?.affectedRows ?? 0) !== 1) return;
+    if ((affectedRows(verificationResult) ?? 0) !== 1) return;
 
     if (!canApplyWalletCredit("verified", false)) throw new BusinessRuleError("This wallet credit cannot be applied in its current state.");
     const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, userId)).limit(1);
@@ -1385,8 +1389,8 @@ export async function verifyAndCreditPaystackTopup(userId: number, reference: st
       reference: `WALLET-${payment.providerReference}`,
       idempotencyKey: `wallet-credit:${payment.idempotencyKey}`,
       narration: "Paystack TEST wallet top-up",
-    });
-    const walletTransactionId = Number((ledgerResult as unknown as [{ insertId: number }])[0]?.insertId);
+    }).returning({ id: walletTransactions.id });
+    const walletTransactionId = Number(insertedId(ledgerResult));
     await tx.update(payments).set({ walletTransactionId }).where(eq(payments.id, payment.id));
     credited = true;
   });
@@ -1429,7 +1433,7 @@ export async function verifyAndCreditMonnifyTopup(userId: number, reference: str
       WHERE ${payments.id} = ${payment.id}
         AND ${payments.status} = 'initialized'
     `)) as unknown as [{ affectedRows?: number }];
-    if ((verificationResult[0]?.affectedRows ?? 0) !== 1) return;
+    if ((affectedRows(verificationResult) ?? 0) !== 1) return;
 
     if (!canApplyWalletCredit("verified", false)) throw new BusinessRuleError("This wallet credit cannot be applied in its current state.");
     const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, userId)).limit(1);
@@ -1448,8 +1452,8 @@ export async function verifyAndCreditMonnifyTopup(userId: number, reference: str
       reference: `WALLET-${payment.providerReference}`,
       idempotencyKey: `wallet-credit:${payment.idempotencyKey}`,
       narration: "Monnify wallet top-up",
-    });
-    const walletTransactionId = Number((ledgerResult as unknown as [{ insertId: number }])[0]?.insertId);
+    }).returning({ id: walletTransactions.id });
+    const walletTransactionId = Number(insertedId(ledgerResult));
     await tx.update(payments).set({ walletTransactionId }).where(eq(payments.id, payment.id));
     credited = true;
   });
@@ -1486,7 +1490,7 @@ export async function verifyAndPayPaystackDataOrder(userId: number, reference: s
       WHERE ${payments.id} = ${payment.id}
         AND ${payments.status} = 'initialized'
     `)) as unknown as [{ affectedRows?: number }];
-    if ((verificationResult[0]?.affectedRows ?? 0) !== 1) return;
+    if ((affectedRows(verificationResult) ?? 0) !== 1) return;
     if (canMarkOrderPaid("verified", order.paymentStatus)) {
       await tx
         .update(orders)
@@ -1513,7 +1517,7 @@ export async function verifyAndPayMonnifyDataOrder(userId: number, reference: st
   let paidNow = false;
   await db.transaction(async tx => {
     const result = (await tx.execute(sql`UPDATE ${payments} SET ${payments.status} = 'verified', ${payments.providerTransactionId} = ${verified.transactionId}, ${payments.verificationPayload} = ${verified.payload}, ${payments.verifiedAt} = NOW() WHERE ${payments.id} = ${payment.id} AND ${payments.status} = 'initialized'`)) as unknown as [{ affectedRows?: number }];
-    if ((result[0]?.affectedRows ?? 0) !== 1) return;
+    if ((affectedRows(result) ?? 0) !== 1) return;
     if (canMarkOrderPaid("verified", order.paymentStatus)) await tx.update(orders).set({ paymentStatus: "paid", status: "paid", paidAt: new Date() }).where(and(eq(orders.id, order.id), eq(orders.paymentStatus, "pending")));
     paidNow = true;
   });
@@ -1560,8 +1564,8 @@ export async function claimMonnifyWebhookEvent(input: {
       providerReference: input.providerReference ?? null,
       payload: input.payload,
       claimedAt: now,
-    });
-    return { claimed: true, eventId: Number((result as unknown as [{ insertId: number }])[0]?.insertId ?? 0) };
+    }).returning({ id: monnifyWebhookEvents.id });
+    return { claimed: true, eventId: Number(insertedId(result) ?? 0) };
   } catch {
     const [existing] = await db.select().from(monnifyWebhookEvents).where(eq(monnifyWebhookEvents.eventFingerprint, input.eventFingerprint)).limit(1);
     if (!existing) throw new BusinessRuleError("The Monnify webhook event could not be claimed.");
@@ -1576,7 +1580,7 @@ export async function claimMonnifyWebhookEvent(input: {
         AND ${monnifyWebhookEvents.processed} = false
         AND (${monnifyWebhookEvents.claimedAt} IS NULL OR ${monnifyWebhookEvents.claimedAt} < ${staleBefore})
     `)) as unknown as [{ affectedRows?: number }];
-    if ((reclaimed[0]?.affectedRows ?? 0) === 1) return { claimed: true, eventId: existing.id };
+    if ((affectedRows(reclaimed) ?? 0) === 1) return { claimed: true, eventId: existing.id };
     return { claimed: false, duplicate: true, eventId: existing.id };
   }
 }

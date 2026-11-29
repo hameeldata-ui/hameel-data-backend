@@ -1,6 +1,6 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import crypto from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/mysql2";
 import {
   users,
   wallets,
@@ -43,7 +43,7 @@ function fingerprintAccount(bankCode: string, accountNumber: string) {
 }
 
 function asInsertId(result: unknown): number {
-  return Number((result as [{ insertId: number }])[0]?.insertId ?? 0);
+  return Number(insertedId(result) ?? 0);
 }
 
 function assertTransferMatches(input: { reference: string; amountKobo: number; recipientCode: string }, transfer: PaystackTransfer) {
@@ -89,7 +89,7 @@ export async function verifyAndCreateWithdrawalRecipient(input: {
     paystackRecipientCode: recipient.recipientCode,
     status: "verified",
     verifiedAt: new Date(),
-  });
+  }).returning({ id: withdrawalRecipients.id });
   const id = asInsertId(result);
   const [created] = await db.select().from(withdrawalRecipients).where(eq(withdrawalRecipients.id, id)).limit(1);
   if (!created) throw new BusinessRuleError("The verified recipient could not be saved.");
@@ -115,7 +115,7 @@ export async function createWithdrawal(input: { userId: number; recipientId: num
       if (!recipient || recipient.userId !== input.userId) throw new BusinessRuleError("Verify a Nigerian bank account before requesting a withdrawal.");
       const reference = createTransferReference();
       if (!isValidTransferReference(reference)) throw new BusinessRuleError("Could not create a secure transfer reference.");
-      const result = await tx.insert(withdrawals).values({ userId: input.userId, recipientId: recipient.id, reference, idempotencyKey: scopedKey, ...amounts, status: "pending" });
+      const result = await tx.insert(withdrawals).values({ userId: input.userId, recipientId: recipient.id, reference, idempotencyKey: scopedKey, ...amounts, status: "pending" }).returning({ id: withdrawals.id });
       id = asInsertId(result);
       await tx.insert(withdrawalAuditLogs).values({ withdrawalId: id, actorUserId: input.userId, action: "created", fromStatus: null, toStatus: "pending", details: JSON.stringify({ amountKobo: amounts.amountKobo, feeKobo: amounts.feeKobo }) });
     });
@@ -143,10 +143,10 @@ export async function approveWithdrawal(reference: string, adminUserId: number) 
     const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, withdrawal.userId)).limit(1);
     if (!wallet || wallet.status !== "active") throw new BusinessRuleError("The customer wallet is unavailable.");
     const debitResult = (await tx.execute(sql`UPDATE ${wallets} SET ${wallets.balanceKobo} = ${wallets.balanceKobo} - ${withdrawal.totalDebitKobo} WHERE ${wallets.userId} = ${withdrawal.userId} AND ${wallets.status} = 'active' AND ${wallets.balanceKobo} >= ${withdrawal.totalDebitKobo}`)) as unknown as [{ affectedRows?: number }];
-    if ((debitResult[0]?.affectedRows ?? 0) !== 1) throw new BusinessRuleError("Insufficient wallet balance for withdrawal plus fee.");
+    if ((affectedRows(debitResult) ?? 0) !== 1) throw new BusinessRuleError("Insufficient wallet balance for withdrawal plus fee.");
     const [updatedWallet] = await tx.select().from(wallets).where(eq(wallets.userId, withdrawal.userId)).limit(1);
     if (!updatedWallet) throw new BusinessRuleError("The wallet could not be refreshed.");
-    const ledgerResult = await tx.insert(walletTransactions).values({ walletId: updatedWallet.id, userId: withdrawal.userId, type: "adjustment", direction: "debit", status: "completed", amountKobo: withdrawal.totalDebitKobo, balanceAfterKobo: updatedWallet.balanceKobo, reference: `WDR-${withdrawal.reference}`, idempotencyKey: withdrawalDebitIdempotencyKey(withdrawal.reference), narration: "Wallet withdrawal principal and fee" });
+    const ledgerResult = await tx.insert(walletTransactions).values({ walletId: updatedWallet.id, userId: withdrawal.userId, type: "adjustment", direction: "debit", status: "completed", amountKobo: withdrawal.totalDebitKobo, balanceAfterKobo: updatedWallet.balanceKobo, reference: `WDR-${withdrawal.reference}`, idempotencyKey: withdrawalDebitIdempotencyKey(withdrawal.reference), narration: "Wallet withdrawal principal and fee" }).returning({ id: walletTransactions.id });
     const ledgerId = asInsertId(ledgerResult);
     await tx.update(withdrawals).set({ status: "processing", approvedByUserId: adminUserId, approvedAt: new Date(), debitWalletTransactionId: ledgerId, providerStatus: "pending" }).where(and(eq(withdrawals.id, withdrawal.id), eq(withdrawals.status, "pending")));
     await tx.insert(withdrawalAuditLogs).values({ withdrawalId: withdrawal.id, actorUserId: adminUserId, action: "approved", fromStatus: "pending", toStatus: "processing", details: JSON.stringify({ debitWalletTransactionId: ledgerId }) });
@@ -208,12 +208,12 @@ export async function applyPaystackTransferStatus(transfer: PaystackTransfer) {
     const [current] = await tx.select().from(withdrawals).where(eq(withdrawals.id, withdrawal.id)).limit(1);
     if (!current || !canRestoreWithdrawal(current.status, Boolean(current.restoreWalletTransactionId))) return;
     try {
-      const ledgerResult = await tx.insert(walletTransactions).values({ walletId: (await tx.select({ id: wallets.id }).from(wallets).where(eq(wallets.userId, current.userId)).limit(1))[0]?.id ?? 0, userId: current.userId, type: "refund", direction: "credit", status: "completed", amountKobo: current.totalDebitKobo, balanceAfterKobo: 0, reference: `WDR-RESTORE-${current.reference}`, idempotencyKey: withdrawalRestoreIdempotencyKey(current.reference), narration: `Wallet withdrawal ${nextStatus} restoration` });
+      const ledgerResult = await tx.insert(walletTransactions).values({ walletId: (await tx.select({ id: wallets.id }).from(wallets).where(eq(wallets.userId, current.userId)).limit(1))[0]?.id ?? 0, userId: current.userId, type: "refund", direction: "credit", status: "completed", amountKobo: current.totalDebitKobo, balanceAfterKobo: 0, reference: `WDR-RESTORE-${current.reference}`, idempotencyKey: withdrawalRestoreIdempotencyKey(current.reference), narration: `Wallet withdrawal ${nextStatus} restoration` }).returning({ id: walletTransactions.id });
       const restoreId = asInsertId(ledgerResult);
       const [wallet] = await tx.select().from(wallets).where(eq(wallets.userId, current.userId)).limit(1);
       if (!wallet || wallet.status !== "active") throw new BusinessRuleError("The wallet is unavailable for restoration.");
       const balanceResult = (await tx.execute(sql`UPDATE ${wallets} SET ${wallets.balanceKobo} = ${wallets.balanceKobo} + ${current.totalDebitKobo} WHERE ${wallets.id} = ${wallet.id}`)) as unknown as [{ affectedRows?: number }];
-      if ((balanceResult[0]?.affectedRows ?? 0) !== 1) throw new BusinessRuleError("The wallet restoration could not be applied.");
+      if ((affectedRows(balanceResult) ?? 0) !== 1) throw new BusinessRuleError("The wallet restoration could not be applied.");
       const [updatedWallet] = await tx.select().from(wallets).where(eq(wallets.id, wallet.id)).limit(1);
       await tx.update(walletTransactions).set({ balanceAfterKobo: updatedWallet?.balanceKobo ?? current.totalDebitKobo }).where(eq(walletTransactions.id, restoreId));
       await tx.update(withdrawals).set({ status: nextStatus, providerStatus, restoreWalletTransactionId: restoreId, failedAt: nextStatus === "failed" ? new Date() : null, reversedAt: nextStatus === "reversed" ? new Date() : null, failureReason: `Paystack transfer ${providerStatus}` }).where(eq(withdrawals.id, current.id));

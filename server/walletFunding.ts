@@ -1,3 +1,4 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { profiles, users, walletBalanceBuckets, walletBucketTransactions, walletFundingRequests } from "../drizzle/schema";
 import { BusinessRuleError, getDb } from "./db";
@@ -37,8 +38,8 @@ export async function submitReceiptFunding(input: { userId: number; amountKobo: 
   const [existing] = await db.select().from(walletFundingRequests).where(eq(walletFundingRequests.idempotencyKey, input.idempotencyKey)).limit(1);
   if (existing) return { request: existing, created: false } as const;
   const upload = await storagePut(`wallet-receipts/${input.userId}/${createReference("RCT")}.${decoded.extension}`, decoded.bytes, decoded.contentType);
-  const result = await db.insert(walletFundingRequests).values({ userId: input.userId, method: "receipt_upload", amountKobo: input.amountKobo, transferReference: reference, receiptKey: upload.key, receiptUrl: upload.url, idempotencyKey: input.idempotencyKey, status: "pending" });
-  const id = Number((result as unknown as [{ insertId: number }])[0]?.insertId);
+  const result = await db.insert(walletFundingRequests).values({ userId: input.userId, method: "receipt_upload", amountKobo: input.amountKobo, transferReference: reference, receiptKey: upload.key, receiptUrl: upload.url, idempotencyKey: input.idempotencyKey, status: "pending" }).returning({ id: walletFundingRequests.id });
+  const id = Number(insertedId(result));
   const [request] = await db.select().from(walletFundingRequests).where(eq(walletFundingRequests.id, id)).limit(1);
   if (!request) throw new BusinessRuleError("The receipt request could not be created.");
   const [customer] = await db.select({ fullName: profiles.fullName, phoneNumber: profiles.phoneNumber }).from(profiles).where(eq(profiles.userId, input.userId)).limit(1);
@@ -57,8 +58,8 @@ export async function createAgentFundingRequest(input: { adminUserId: number; re
   if (!agent) throw new BusinessRuleError("The agent account was not found.");
   const [existing] = await db.select().from(walletFundingRequests).where(eq(walletFundingRequests.idempotencyKey, input.idempotencyKey)).limit(1);
   if (existing) return { request: existing, created: false } as const;
-  const result = await db.insert(walletFundingRequests).values({ userId: profile.userId, method: "agent_transfer", amountKobo: input.amountKobo, recipientPhoneNumber: phone, agentUserId: input.agentUserId, idempotencyKey: input.idempotencyKey, status: "pending", adminNotes: `Agent funding request created by admin ${input.adminUserId}.` });
-  const id = Number((result as unknown as [{ insertId: number }])[0]?.insertId);
+  const result = await db.insert(walletFundingRequests).values({ userId: profile.userId, method: "agent_transfer", amountKobo: input.amountKobo, recipientPhoneNumber: phone, agentUserId: input.agentUserId, idempotencyKey: input.idempotencyKey, status: "pending", adminNotes: `Agent funding request created by admin ${input.adminUserId}.` }).returning({ id: walletFundingRequests.id });
+  const id = Number(insertedId(result));
   const [request] = await db.select().from(walletFundingRequests).where(eq(walletFundingRequests.id, id)).limit(1);
   if (!request) throw new BusinessRuleError("The agent funding request could not be created.");
   return { request, created: true } as const;
@@ -83,8 +84,8 @@ export async function creditCustomerWalletByAdmin(input: { adminUserId: number; 
     await tx.execute(sql`UPDATE ${walletBalanceBuckets} SET ${walletBalanceBuckets.balanceKobo} = ${walletBalanceBuckets.balanceKobo} + ${input.amountKobo} WHERE ${walletBalanceBuckets.id} = ${targetBucket.id} AND ${walletBalanceBuckets.status} = 'active'`);
     const [targetAfter] = await tx.select().from(walletBalanceBuckets).where(eq(walletBalanceBuckets.id, targetBucket.id)).limit(1);
     if (!targetAfter) throw new BusinessRuleError("The customer wallet could not be refreshed.");
-    const result = await tx.insert(walletBucketTransactions).values({ bucketId: targetBucket.id, userId: profile.userId, source: "user_transfer", type: "funding", direction: "credit", amountKobo: input.amountKobo, balanceAfterKobo: targetAfter.balanceKobo, reference: createReference("ADM"), idempotencyKey: input.idempotencyKey, narration: `Admin wallet credit: ${reason}`, relatedUserId: input.adminUserId });
-    transactionId = Number((result as unknown as [{ insertId: number }])[0]?.insertId);
+    const result = await tx.insert(walletBucketTransactions).values({ bucketId: targetBucket.id, userId: profile.userId, source: "user_transfer", type: "funding", direction: "credit", amountKobo: input.amountKobo, balanceAfterKobo: targetAfter.balanceKobo, reference: createReference("ADM"), idempotencyKey: input.idempotencyKey, narration: `Admin wallet credit: ${reason}`, relatedUserId: input.adminUserId }).returning({ id: walletBucketTransactions.id });
+    transactionId = Number(insertedId(result));
   });
   const [transaction] = await db.select().from(walletBucketTransactions).where(eq(walletBucketTransactions.id, transactionId)).limit(1);
   if (!transaction) throw new BusinessRuleError("The wallet credit could not be located after completion.");
@@ -124,7 +125,7 @@ export async function reviewFundingRequest(input: { requestId: number; reviewerU
       WHERE ${walletFundingRequests.id} = ${input.requestId}
         AND ${walletFundingRequests.status} = 'pending'
     `)) as unknown as [{ affectedRows?: number }];
-    if ((claim[0]?.affectedRows ?? 0) !== 1) {
+    if ((affectedRows(claim) ?? 0) !== 1) {
       const [found] = await tx.select({ id: walletFundingRequests.id }).from(walletFundingRequests).where(eq(walletFundingRequests.id, input.requestId)).limit(1);
       if (!found) throw new BusinessRuleError("Funding request not found.");
       throw new BusinessRuleError("This funding request has already been reviewed.");
@@ -140,7 +141,7 @@ export async function reviewFundingRequest(input: { requestId: number; reviewerU
       if (!request.agentUserId) throw new BusinessRuleError("Agent funding request has no agent account.");
       const agentBucket = await ensureBucket(tx, request.agentUserId);
       const debit = (await tx.execute(sql`UPDATE ${walletBalanceBuckets} SET ${walletBalanceBuckets.balanceKobo} = ${walletBalanceBuckets.balanceKobo} - ${request.amountKobo} WHERE ${walletBalanceBuckets.id} = ${agentBucket.id} AND ${walletBalanceBuckets.status} = 'active' AND ${walletBalanceBuckets.balanceKobo} >= ${request.amountKobo}`)) as unknown as [{ affectedRows?: number }];
-      if ((debit[0]?.affectedRows ?? 0) !== 1) throw new BusinessRuleError("The agent HAMEEL DATA Wallet has insufficient balance.");
+      if ((affectedRows(debit) ?? 0) !== 1) throw new BusinessRuleError("The agent HAMEEL DATA Wallet has insufficient balance.");
       await tx.execute(sql`UPDATE ${walletBalanceBuckets} SET ${walletBalanceBuckets.balanceKobo} = ${walletBalanceBuckets.balanceKobo} + ${request.amountKobo} WHERE ${walletBalanceBuckets.id} = ${targetBucket.id} AND ${walletBalanceBuckets.status} = 'active'`);
       const [agentAfter] = await tx.select().from(walletBalanceBuckets).where(eq(walletBalanceBuckets.id, agentBucket.id)).limit(1);
       const [targetAfter] = await tx.select().from(walletBalanceBuckets).where(eq(walletBalanceBuckets.id, targetBucket.id)).limit(1);

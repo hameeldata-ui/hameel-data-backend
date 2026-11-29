@@ -1,3 +1,4 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import { and, desc, eq, like, or, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { nanoid } from "nanoid";
@@ -46,7 +47,7 @@ export async function createTikTokOrder(input: { userId: number; service: TikTok
           AND ${walletBalanceBuckets.status} = 'active'
           AND ${walletBalanceBuckets.balanceKobo} >= ${totalKobo}
       `) as unknown as [{ affectedRows?: number }];
-      if ((debitResult[0]?.affectedRows ?? 0) !== 1) throw new BusinessRuleError("Insufficient HAMEEL DATA Wallet balance. Please fund your HAMEEL DATA Wallet.");
+      if ((affectedRows(debitResult) ?? 0) !== 1) throw new BusinessRuleError("Insufficient HAMEEL DATA Wallet balance. Please fund your HAMEEL DATA Wallet.");
       const [updatedCustomerWallet] = await tx.select().from(walletBalanceBuckets).where(eq(walletBalanceBuckets.id, customerWallet.id)).limit(1);
       if (!updatedCustomerWallet) throw new BusinessRuleError("Your HAMEEL DATA Wallet could not be refreshed.");
       await tx.insert(walletBucketTransactions).values({ bucketId: customerWallet.id, userId: input.userId, source: "user_transfer", type: "purchase", direction: "debit", status: "completed", amountKobo: totalKobo, balanceAfterKobo: updatedCustomerWallet.balanceKobo, reference: createReference("WLT"), idempotencyKey: walletIdempotencyKey, narration: `TikTok ${TIKTOK_LABELS[input.service]} from HAMEEL DATA Wallet` });
@@ -108,6 +109,6 @@ export async function updateTikTokOrderStatus(reference: string, status: TikTokS
 export async function updateTikTokPrice(service: TikTokService, priceNaira: number) {
   const db = await getDb();
   if (!db) throw new Error("The database is not available.");
-  await db.insert(tiktokSettings).values({ service, priceKobo: Math.round(priceNaira * 100) }).onDuplicateKeyUpdate({ set: { priceKobo: Math.round(priceNaira * 100) } });
+  await db.insert(tiktokSettings).values({ service, priceKobo: Math.round(priceNaira * 100) }).onConflictDoUpdate({ target: tiktokSettings.service, set: { priceKobo: Math.round(priceNaira * 100) } });
   return listTikTokCatalog();
 }

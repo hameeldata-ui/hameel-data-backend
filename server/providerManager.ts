@@ -64,7 +64,7 @@ export async function saveServiceMapping(input: { providerId: number; service: s
   if (!UNIVERSAL_SERVICES.includes(input.service as typeof UNIVERSAL_SERVICES[number])) throw new BusinessRuleError("Unsupported service mapping.");
   if (!input.providerEndpoint.trim().startsWith("/") && input.providerEndpoint.trim() !== "PENDING_OFFICIAL_DOCUMENTATION") throw new BusinessRuleError("Provider endpoint must be a relative path or the documentation-pending placeholder.");
   const [previous] = await db.select().from(apiServiceMappings).where(and(eq(apiServiceMappings.providerId, input.providerId), eq(apiServiceMappings.service, input.service))).limit(1);
-  await db.insert(apiServiceMappings).values({ providerId: input.providerId, service: input.service, providerEndpoint: input.providerEndpoint.trim(), enabled: input.enabled }).onDuplicateKeyUpdate({ set: { providerEndpoint: input.providerEndpoint.trim(), enabled: input.enabled } });
+  await db.insert(apiServiceMappings).values({ providerId: input.providerId, service: input.service, providerEndpoint: input.providerEndpoint.trim(), enabled: input.enabled }).onConflictDoUpdate({ target: [apiServiceMappings.providerId, apiServiceMappings.service], set: { providerEndpoint: input.providerEndpoint.trim(), enabled: input.enabled } });
   const [mapping] = await db.select().from(apiServiceMappings).where(and(eq(apiServiceMappings.providerId, input.providerId), eq(apiServiceMappings.service, input.service))).limit(1);
   if (!mapping) throw new BusinessRuleError("Service mapping could not be saved.");
   const changed = !previous || previous.providerEndpoint !== mapping.providerEndpoint || previous.enabled !== mapping.enabled;

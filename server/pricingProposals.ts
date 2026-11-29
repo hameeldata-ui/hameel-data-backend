@@ -43,7 +43,7 @@ export async function generatePricingProposals() {
       await tx.delete(pricingProposals).where(and(like(pricingProposals.productKey, "data-plan:%"), notInArray(pricingProposals.productKey, currentDataKeys)));
     }
     for (const proposal of proposals) {
-      await tx.insert(pricingProposals).values(proposalValues(proposal)).onDuplicateKeyUpdate({ set: proposalValues(proposal) });
+      await tx.insert(pricingProposals).values(proposalValues(proposal)).onConflictDoUpdate({ target: pricingProposals.productKey, set: proposalValues(proposal) });
     }
   });
   return { count: proposals.length, verifiedCostCount: proposals.filter(proposal => proposal.providerCostVerified).length, feeConfigVerified: feeConfigs.local.verified && feeConfigs.international.verified, feeConfigSource: `${feeConfigs.local.source}; ${feeConfigs.international.source}` };

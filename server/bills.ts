@@ -1,3 +1,4 @@
+import { insertedId, affectedRows } from "./postgresCompat";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { billOrders, payments, users, walletBalanceBuckets, walletBucketTransactions } from "../drizzle/schema";
 import { BusinessRuleError, getDb, getServiceCharge } from "./db";
@@ -75,7 +76,7 @@ export async function createWalletBillOrder(input: {
       if (!debitSources.length) throw new BusinessRuleError("Your combined wallet is unavailable.");
       for (const item of debitSources) {
         const debitResult = await tx.execute(sql`UPDATE ${walletBalanceBuckets} SET ${walletBalanceBuckets.balanceKobo} = ${walletBalanceBuckets.balanceKobo} - ${item.amountKobo} WHERE ${walletBalanceBuckets.id} = ${item.bucket.id} AND ${walletBalanceBuckets.status} = 'active' AND ${walletBalanceBuckets.balanceKobo} >= ${item.amountKobo}`);
-        if (Number((debitResult as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0) !== 1) throw new BusinessRuleError("Your combined wallet balance changed. Please try this order again.");
+        if (Number(affectedRows(debitResult) ?? 0) !== 1) throw new BusinessRuleError("Your combined wallet balance changed. Please try this order again.");
       }
       const walletReference = createReference("WLT");
       for (const item of debitSources) {
@@ -95,8 +96,8 @@ export async function createWalletBillOrder(input: {
         await tx.insert(walletBucketTransactions).values({ bucketId: adminBucket.id, userId: admin.id, source: "user_transfer", type: "funding", direction: "credit", status: "completed", amountKobo: totalAmountKobo, balanceAfterKobo: adminAfter.balanceKobo, reference: createReference("MER"), idempotencyKey: `merchant:bill:${input.idempotencyKey}`, narration: `${input.service} sale received from customer`, relatedUserId: input.userId });
       }
       const billReference = createReference("BILL");
-      const billResult = await tx.insert(billOrders).values({ userId: input.userId, reference: billReference, idempotencyKey: input.idempotencyKey, service: input.service, network: input.network?.trim().toUpperCase() || null, provider: CHEAPDATAHUB_PROVIDER_SLUG, recipientPhoneNumber: phone, accountReference: input.accountReference?.trim() || null, billAmountKobo: input.billAmountNaira * 100, serviceChargeKobo: charge.amount * 100 + walletFeeKobo, totalAmountKobo, currency: "NGN", paymentStatus: "paid", fulfillmentStatus: "pending", providerResponse: JSON.stringify({ provider: CHEAPDATAHUB_PROVIDER_SLUG, mode: billFulfillmentMode(), paymentMethod: "wallet", queued: false, walletFeeKobo }) });
-      billOrderId = Number((billResult as unknown as [{ insertId: number }])[0]?.insertId);
+      const billResult = await tx.insert(billOrders).values({ userId: input.userId, reference: billReference, idempotencyKey: input.idempotencyKey, service: input.service, network: input.network?.trim().toUpperCase() || null, provider: CHEAPDATAHUB_PROVIDER_SLUG, recipientPhoneNumber: phone, accountReference: input.accountReference?.trim() || null, billAmountKobo: input.billAmountNaira * 100, serviceChargeKobo: charge.amount * 100 + walletFeeKobo, totalAmountKobo, currency: "NGN", paymentStatus: "paid", fulfillmentStatus: "pending", providerResponse: JSON.stringify({ provider: CHEAPDATAHUB_PROVIDER_SLUG, mode: billFulfillmentMode(), paymentMethod: "wallet", queued: false, walletFeeKobo }) }).returning({ id: billOrders.id });
+      billOrderId = Number(insertedId(billResult));
       await tx.insert(payments).values({ userId: input.userId, billOrderId, purpose: "bill_order", provider: "wallet", providerReference: walletReference, idempotencyKey: `payment:bill:${input.idempotencyKey}`, amountKobo: totalAmountKobo, currency: "NGN", status: "verified", verifiedAt: new Date() });
     });
     const [billOrder] = await db.select().from(billOrders).where(eq(billOrders.id, billOrderId)).limit(1);
@@ -135,8 +136,8 @@ export async function initializePaystackBillOrder(input: BillInput) {
   const paymentReference = createReference("PAY");
   let billOrderId = 0;
   await db.transaction(async tx => {
-    const result = await tx.insert(billOrders).values({ userId: input.userId, reference: billReference, idempotencyKey: input.idempotencyKey, service: input.service, network: input.network ?? null, provider: CHEAPDATAHUB_PROVIDER_SLUG, recipientPhoneNumber: phone, accountReference: input.accountReference?.trim() || null, billAmountKobo: input.billAmountNaira * 100, serviceChargeKobo: charge.amount * 100, totalAmountKobo, currency: "NGN", paymentStatus: "pending", fulfillmentStatus: "pending", providerResponse: JSON.stringify({ provider: CHEAPDATAHUB_PROVIDER_SLUG, providerMode: "disabled", service: input.service, selectedProvider: input.provider, meterType: input.meterType, disco: input.disco, serviceCode: input.serviceCode, packageName: input.packageName, validationToken: input.validationToken }) });
-    billOrderId = Number((result as unknown as [{ insertId: number }])[0]?.insertId);
+    const result = await tx.insert(billOrders).values({ userId: input.userId, reference: billReference, idempotencyKey: input.idempotencyKey, service: input.service, network: input.network ?? null, provider: CHEAPDATAHUB_PROVIDER_SLUG, recipientPhoneNumber: phone, accountReference: input.accountReference?.trim() || null, billAmountKobo: input.billAmountNaira * 100, serviceChargeKobo: charge.amount * 100, totalAmountKobo, currency: "NGN", paymentStatus: "pending", fulfillmentStatus: "pending", providerResponse: JSON.stringify({ provider: CHEAPDATAHUB_PROVIDER_SLUG, providerMode: "disabled", service: input.service, selectedProvider: input.provider, meterType: input.meterType, disco: input.disco, serviceCode: input.serviceCode, packageName: input.packageName, validationToken: input.validationToken }) }).returning({ id: billOrders.id });
+    billOrderId = Number(insertedId(result));
     await tx.insert(payments).values({ userId: input.userId, billOrderId, purpose: "bill_order", provider: "paystack", providerReference: paymentReference, idempotencyKey: `payment:${input.idempotencyKey}`, amountKobo: calculatePaystackTotalKobo(totalAmountKobo), currency: "NGN", status: "initialized" });
   });
   try {
@@ -167,8 +168,8 @@ export async function initializeMonnifyBillOrder(input: BillInput) {
   const paymentReference = createReference("PAY");
   let billOrderId = 0;
   await db.transaction(async tx => {
-    const result = await tx.insert(billOrders).values({ userId: input.userId, reference: billReference, idempotencyKey: input.idempotencyKey, service: input.service, network: input.network ?? null, provider: CHEAPDATAHUB_PROVIDER_SLUG, recipientPhoneNumber: phone, accountReference: input.accountReference?.trim() || null, billAmountKobo: input.billAmountNaira * 100, serviceChargeKobo: charge.amount * 100, totalAmountKobo, currency: "NGN", paymentStatus: "pending", fulfillmentStatus: "pending", providerResponse: JSON.stringify({ provider: CHEAPDATAHUB_PROVIDER_SLUG, providerMode: "disabled", service: input.service, selectedProvider: input.provider, meterType: input.meterType, disco: input.disco, serviceCode: input.serviceCode, packageName: input.packageName, validationToken: input.validationToken }) });
-    billOrderId = Number((result as unknown as [{ insertId: number }])[0]?.insertId);
+    const result = await tx.insert(billOrders).values({ userId: input.userId, reference: billReference, idempotencyKey: input.idempotencyKey, service: input.service, network: input.network ?? null, provider: CHEAPDATAHUB_PROVIDER_SLUG, recipientPhoneNumber: phone, accountReference: input.accountReference?.trim() || null, billAmountKobo: input.billAmountNaira * 100, serviceChargeKobo: charge.amount * 100, totalAmountKobo, currency: "NGN", paymentStatus: "pending", fulfillmentStatus: "pending", providerResponse: JSON.stringify({ provider: CHEAPDATAHUB_PROVIDER_SLUG, providerMode: "disabled", service: input.service, selectedProvider: input.provider, meterType: input.meterType, disco: input.disco, serviceCode: input.serviceCode, packageName: input.packageName, validationToken: input.validationToken }) }).returning({ id: billOrders.id });
+    billOrderId = Number(insertedId(result));
     await tx.insert(payments).values({ userId: input.userId, billOrderId, purpose: "bill_order", provider: "monnify", providerReference: paymentReference, idempotencyKey: `monnify-payment:${input.idempotencyKey}`, amountKobo: totalAmountKobo, currency: "NGN", status: "initialized" });
   });
   try {
