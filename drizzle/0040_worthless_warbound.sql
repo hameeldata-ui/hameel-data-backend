@@ -1,0 +1,1 @@
+ALTER TABLE `tiktokOrders` MODIFY COLUMN `target` varchar(2000) NOT NULL;

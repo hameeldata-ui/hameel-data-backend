@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD `activeSessionId` varchar(64);

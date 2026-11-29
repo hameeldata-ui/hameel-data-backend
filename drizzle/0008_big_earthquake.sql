@@ -1,0 +1,1 @@
+ALTER TABLE `fulfillmentRecords` MODIFY COLUMN `status` enum('processing','accepted','confirmed','succeeded','failed','unknown') NOT NULL DEFAULT 'processing';

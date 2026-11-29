@@ -1,0 +1,2 @@
+ALTER TABLE `settlementWithdrawals` ADD `restorationSettlementTransactionId` int;--> statement-breakpoint
+ALTER TABLE `settlementWithdrawals` ADD CONSTRAINT `settle_wd_restore_fk` FOREIGN KEY (`restorationSettlementTransactionId`) REFERENCES `settlementTransactions`(`id`) ON DELETE restrict ON UPDATE no action;

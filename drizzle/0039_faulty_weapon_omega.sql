@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD `paymentPinHash` varchar(255);
