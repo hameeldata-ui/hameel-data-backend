@@ -45,6 +45,8 @@ async function startServer() {
   const allowedOrigins = new Set(
     [
       "https://hameeldata.com.ng",
+      "https://hameel-data-frontend.datahameel.workers.dev",
+      "https://hameel-data-frontend.shamsuddeen-hassan.workers.dev",
       "https://datavendor-ddfkgsz7.manus.space",
       "http://localhost:3000",
       "http://127.0.0.1:3000",
