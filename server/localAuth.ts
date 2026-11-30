@@ -191,7 +191,7 @@ export async function issuePasswordResetOtp(emailInput: string) {
 export async function issuePasswordResetOtpByPhone(phoneInput: string) {
   const phone = normalizePhone(phoneInput); const db = await getDb();
   if (!db) throw new LocalAuthError("BAD_REQUEST", "Recovery is temporarily unavailable.");
-  const [row] = await db.select({ user: users, profilePhone: profiles.phoneNumber }).from(users).innerJoin(profiles, eq(profiles.userId, users.id)).where(and(eq(users.role, "user"), eq(profiles.phoneNumber, phone))).limit(1);
+  const [row] = await db.select({ user: users, profilePhone: profiles.phoneNumber }).from(users).innerJoin(profiles, eq(profiles.userId, users.id)).where(eq(profiles.phoneNumber, phone)).limit(1);
   if (!row?.user) return { success: false as const, message: "If that phone number exists, an OTP has been prepared." };
   const user = row.user;
   checkOtpSendLimit(`phone:password-reset:${phone}`);
