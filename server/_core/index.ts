@@ -42,6 +42,10 @@ async function startServer() {
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     next();
   });
+  app.get("/api/health", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json({ ok: true, service: "hameel-data-backend" });
+  });
   const allowedOrigins = new Set(
     [
       "https://hameeldata.com.ng",
