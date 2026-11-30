@@ -7,7 +7,7 @@ import { registerOAuthRoutes } from "./oauth";
 import { registerStorageProxy } from "./storageProxy";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
-import { serveStatic, setupVite } from "./vite";
+import { setupVite } from "./vite";
 import { registerPaymentWebhooks } from "../webhooks";
 import { registerLocalAuthRoutes } from "../localAuthRoutes";
 import { sdk } from "./sdk";
@@ -105,11 +105,15 @@ async function startServer() {
       createContext,
     })
   );
-  // development mode uses Vite, production mode uses static files
+  // The production deployment is API-only; the frontend is deployed separately
+  // to Cloudflare. Keep Vite for local development, but never try to serve a
+  // missing dist/public/index.html from the Render API service.
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);
   } else {
-    serveStatic(app);
+    app.use((_req, res) => {
+      res.status(404).json({ error: "API route not found." });
+    });
   }
 
   const preferredPort = parseInt(process.env.PORT || "3000");
