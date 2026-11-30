@@ -42,6 +42,30 @@ async function startServer() {
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     next();
   });
+  const allowedOrigins = new Set(
+    [
+      "https://hameeldata.com.ng",
+      "https://datavendor-ddfkgsz7.manus.space",
+      "http://localhost:3000",
+      "http://127.0.0.1:3000",
+      ...(process.env.FRONTEND_ORIGIN ?? "").split(",").map(origin => origin.trim()).filter(Boolean),
+    ].map(origin => origin.replace(/\/$/, ""))
+  );
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin.replace(/\/$/, ""))) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Vary", "Origin");
+    }
+    if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-TRPC-Source");
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
   // Register raw-body payment webhooks before the shared JSON parser so signatures
   // are calculated over exactly the bytes received from the provider.
   registerPaymentWebhooks(app);
