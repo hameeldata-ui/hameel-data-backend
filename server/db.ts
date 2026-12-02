@@ -130,11 +130,6 @@ export async function updateCustomerProfile(
   const phoneNumber = normalizeNigerianPhone(input.phoneNumber);
   if (!phoneNumber) throw new BusinessRuleError("Enter a valid Nigerian mobile number.");
   const db = ensureDatabase(await getDb());
-  const [currentProfile] = await db.select({ phoneNumber: profiles.phoneNumber }).from(profiles).where(eq(profiles.userId, userId)).limit(1);
-  if (currentProfile?.phoneNumber !== phoneNumber) {
-    const [account] = await db.select({ phoneVerified: users.phoneVerified }).from(users).where(eq(users.id, userId)).limit(1);
-    if (!account?.phoneVerified) throw new BusinessRuleError("Verify the new phone number by OTP before saving it.");
-  }
   await db
     .update(profiles)
     .set({ fullName: input.fullName.trim(), email: input.email.trim().toLowerCase(), phoneNumber })
