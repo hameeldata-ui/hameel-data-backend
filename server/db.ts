@@ -13,6 +13,7 @@ import {
   fulfillmentRecords,
   InsertUser,
   monnifyWebhookEvents,
+  monnifyReservedAccounts,
   orders,
   payments,
   profiles,
@@ -121,6 +122,50 @@ export async function getCustomerAccount(userId: number) {
   const [profile] = await db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1);
   const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId)).limit(1);
   return { profile, wallet };
+}
+
+export async function getMonnifyReservedAccount(userId: number) {
+  const db = ensureDatabase(await getDb());
+  const [account] = await db.select().from(monnifyReservedAccounts).where(eq(monnifyReservedAccounts.userId, userId)).limit(1);
+  return account;
+}
+
+export async function createMonnifyReservedAccount(input: {
+  userId: number;
+  customerEmail: string;
+  customerName: string;
+  bvn?: string;
+  nin?: string;
+}) {
+  const existing = await getMonnifyReservedAccount(input.userId);
+  if (existing?.status === "active" || existing?.status === "pending") return existing;
+  const accountReference = `HAMEEL-${input.userId}-${Date.now()}`;
+  const db = ensureDatabase(await getDb());
+  await db.insert(monnifyReservedAccounts).values({
+    userId: input.userId,
+    accountReference,
+    customerEmail: input.customerEmail,
+    customerName: input.customerName,
+    status: "pending",
+  });
+  try {
+    const { reserveMonnifyCustomerAccount } = await import("./monnify");
+    const reserved = await reserveMonnifyCustomerAccount({ accountReference, accountName: input.customerName, ...input });
+    await db.update(monnifyReservedAccounts).set({
+      reservationReference: reserved.reservationReference,
+      bankName: reserved.bankName,
+      bankCode: reserved.bankCode,
+      accountName: reserved.accountName,
+      accountNumber: reserved.accountNumber,
+      status: "active",
+      failureReason: null,
+      updatedAt: new Date(),
+    }).where(and(eq(monnifyReservedAccounts.userId, input.userId), eq(monnifyReservedAccounts.accountReference, accountReference)));
+  } catch (error) {
+    await db.update(monnifyReservedAccounts).set({ status: "failed", failureReason: error instanceof Error ? error.message : "Monnify account creation failed.", updatedAt: new Date() }).where(and(eq(monnifyReservedAccounts.userId, input.userId), eq(monnifyReservedAccounts.accountReference, accountReference)));
+    throw error;
+  }
+  return getMonnifyReservedAccount(input.userId);
 }
 
 export async function updateCustomerProfile(
@@ -1454,6 +1499,38 @@ export async function verifyAndCreditMonnifyTopup(userId: number, reference: str
   });
   const [updatedPayment] = await db.select().from(payments).where(eq(payments.id, payment.id)).limit(1);
   return { payment: updatedPayment, credited };
+}
+
+export async function creditMonnifyReservedAccountTransfer(input: {
+  accountNumber: string;
+  transactionReference: string;
+  paymentReference?: string | null;
+  amountPaid: number | string;
+  currency?: string | null;
+  status?: string | null;
+  payload: string;
+}) {
+  const db = ensureDatabase(await getDb());
+  const amountKobo = Math.round(Number(input.amountPaid) * 100);
+  if (!Number.isInteger(amountKobo) || amountKobo <= 0) throw new BusinessRuleError("Monnify reserved-account amount is invalid.");
+  if ((input.currency ?? "NGN").toUpperCase() !== "NGN" || (input.status ?? "PAID").toUpperCase() !== "PAID") throw new BusinessRuleError("Only paid NGN reserved-account transfers can be credited.");
+  const [reserved] = await db.select().from(monnifyReservedAccounts).where(and(eq(monnifyReservedAccounts.accountNumber, input.accountNumber), eq(monnifyReservedAccounts.status, "active"))).limit(1);
+  if (!reserved) throw new BusinessRuleError("The Monnify reserved account is not linked to an active customer.");
+  const reference = `MNFY-RA-${input.transactionReference}`;
+  const idempotencyKey = `monnify-reserved:${input.transactionReference}`;
+  let credited = false;
+  await db.transaction(async tx => {
+    const [existing] = await tx.select().from(walletTransactions).where(eq(walletTransactions.idempotencyKey, idempotencyKey)).limit(1);
+    if (existing) return;
+    const [wallet] = await tx.select().from(wallets).where(and(eq(wallets.userId, reserved.userId), eq(wallets.status, "active"))).limit(1);
+    if (!wallet) throw new BusinessRuleError("The customer wallet is unavailable.");
+    await tx.execute(sql`UPDATE ${wallets} SET ${wallets.balanceKobo} = ${wallets.balanceKobo} + ${amountKobo}, ${wallets.updatedAt} = NOW() WHERE ${wallets.id} = ${wallet.id} AND ${wallets.status} = 'active'`);
+    const [updatedWallet] = await tx.select().from(wallets).where(eq(wallets.id, wallet.id)).limit(1);
+    if (!updatedWallet) throw new BusinessRuleError("The customer wallet could not be refreshed.");
+    await tx.insert(walletTransactions).values({ walletId: wallet.id, userId: reserved.userId, type: "topup", direction: "credit", status: "completed", amountKobo, balanceAfterKobo: updatedWallet.balanceKobo, reference, idempotencyKey, narration: "Monnify reserved-account wallet funding" });
+    credited = true;
+  });
+  return { userId: reserved.userId, amountKobo, credited };
 }
 
 export async function verifyAndPayPaystackDataOrder(userId: number, reference: string) {

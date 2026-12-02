@@ -8,6 +8,13 @@
       "when": 1795959235188,
       "tag": "0000_narrow_mindworm",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796248935000,
+      "tag": "0001_monnify_reserved_accounts",
+      "breakpoints": true
     }
   ]
 }

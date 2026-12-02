@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { getActiveNigeriaDataPlan, getCustomerAccount, getMonnifyPaymentByReference, getPaystackPaymentByReference, initiateMonnifyDataOrder, initiateMonnifyWalletTopup, initiatePaystackDataOrder, initiatePaystackWalletTopup, verifyAndCreditMonnifyTopup, verifyAndCreditPaystackTopup, verifyAndPayMonnifyDataOrder, verifyAndPayPaystackDataOrder } from "../db";
+import { createMonnifyReservedAccount, getActiveNigeriaDataPlan, getCustomerAccount, getMonnifyPaymentByReference, getMonnifyReservedAccount, getPaystackPaymentByReference, initiateMonnifyDataOrder, initiateMonnifyWalletTopup, initiatePaystackDataOrder, initiatePaystackWalletTopup, verifyAndCreditMonnifyTopup, verifyAndCreditPaystackTopup, verifyAndPayMonnifyDataOrder, verifyAndPayPaystackDataOrder } from "../db";
 import { dispatchDataFulfillment } from "../fulfillment";
 import { getPaystackMode, isPaystackConfigured } from "../paystack";
 import { getMonnifyMode, isMonnifyConfigured } from "../monnify";
@@ -38,6 +38,21 @@ export const paymentsRouter = router({
     monnifyMode: getMonnifyMode() ?? null,
     providerMode: "disabled" as const,
   })),
+  reservedAccount: protectedProcedure.query(async ({ ctx }) => getMonnifyReservedAccount(ctx.user.id) ?? null),
+  createReservedAccount: protectedProcedure
+    .input(z.object({ bvn: z.string().regex(/^\d{11}$/).optional(), nin: z.string().regex(/^\d{11}$/).optional() }).refine(input => Boolean(input.bvn || input.nin), { message: "BVN or NIN is required by Monnify." }))
+    .mutation(async ({ ctx, input }) => {
+      if (!isMonnifyConfigured()) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Monnify reserved accounts are not configured yet." });
+      const account = await getCustomerAccount(ctx.user.id);
+      const email = account.profile?.email?.trim().toLowerCase();
+      const name = account.profile?.fullName?.trim() || ctx.user.name?.trim();
+      if (!email || !name) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Complete your name and email before creating a Monnify funding account." });
+      try {
+        return await createMonnifyReservedAccount({ userId: ctx.user.id, customerEmail: email, customerName: name, ...input });
+      } catch (error) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: publicPaymentError(error, "Monnify reserved account creation failed.") });
+      }
+    }),
   initializeWalletTopup: protectedProcedure
     .input(z.object({ amountNaira: z.number().int().min(100).max(500_000), idempotencyKey: z.string().min(12).max(100), appOrigin: z.string().url() }))
     .mutation(async ({ ctx, input }) => {

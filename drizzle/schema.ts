@@ -45,6 +45,33 @@ export const users = pgTable("users", {
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
 });
 
+/** One persistent Monnify collection account per customer. BVN/NIN is never stored here. */
+export const monnifyReservedAccounts = pgTable(
+  "monnify_reserved_accounts",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+    accountReference: varchar("account_reference", { length: 100 }).notNull(),
+    reservationReference: varchar("reservation_reference", { length: 100 }),
+    customerEmail: varchar("customer_email", { length: 320 }).notNull(),
+    customerName: varchar("customer_name", { length: 160 }).notNull(),
+    bankName: varchar("bank_name", { length: 120 }),
+    bankCode: varchar("bank_code", { length: 16 }),
+    accountName: varchar("account_name", { length: 160 }),
+    accountNumber: varchar("account_number", { length: 32 }),
+    status: text("status").$type<"pending" | "active" | "failed" | "disabled">().default("pending").notNull(),
+    failureReason: text("failure_reason"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex("monnify_reserved_accounts_user_unique").on(table.userId),
+    uniqueIndex("monnify_reserved_accounts_reference_unique").on(table.accountReference),
+    uniqueIndex("monnify_reserved_accounts_number_unique").on(table.accountNumber),
+    index("monnify_reserved_accounts_status_index").on(table.status),
+  ],
+);
+
 export const passkeyCredentials = pgTable(
   "passkey_credentials",
   {

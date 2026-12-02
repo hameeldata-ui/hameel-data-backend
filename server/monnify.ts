@@ -25,6 +25,17 @@ type MonnifyQueryBody = {
   paidOn?: string;
 };
 
+type MonnifyReservedAccountBody = {
+  accountReference?: string;
+  reservationReference?: string;
+  accounts?: Array<{
+    bankName?: string;
+    bankCode?: string;
+    accountName?: string;
+    accountNumber?: string;
+  }>;
+};
+
 export type MonnifyTransaction = {
   transactionId: string;
   transactionReference: string;
@@ -52,6 +63,10 @@ export type MonnifyWebhookEvent = {
     paymentStatus?: string;
     amountPaid?: number | string;
     currency?: string;
+    currencyCode?: string;
+    accountNumber?: string;
+    accountName?: string;
+    settlementReference?: string;
   };
 };
 
@@ -181,5 +196,43 @@ export async function verifyMonnifyTransaction(reference: string, referenceType:
     currency,
     status: body.paymentStatus,
     payload: JSON.stringify(payload),
+  };
+}
+
+export async function reserveMonnifyCustomerAccount(input: {
+  accountReference: string;
+  accountName: string;
+  customerEmail: string;
+  customerName: string;
+  bvn?: string;
+  nin?: string;
+}) {
+  const contractCode = process.env.MONNIFY_CONTRACT_CODE?.trim();
+  if (!contractCode) throw new Error("Monnify contract code is not configured.");
+  if (!input.bvn && !input.nin) throw new Error("Monnify requires the customer's BVN or NIN to create a reserved account.");
+  const payload = await monnifyRequest<MonnifyReservedAccountBody>("/api/v2/bank-transfer/reserved-accounts", {
+    method: "POST",
+    body: JSON.stringify({
+      accountReference: input.accountReference,
+      accountName: input.accountName,
+      currencyCode: "NGN",
+      contractCode,
+      customerEmail: input.customerEmail,
+      customerName: input.customerName,
+      bvn: input.bvn,
+      nin: input.nin,
+      getAllAvailableBanks: true,
+    }),
+  });
+  const body = payload.responseBody;
+  const account = body?.accounts?.find(item => Boolean(item.accountNumber));
+  if (!body || !account?.accountNumber) throw new Error("Monnify did not return a reserved account number.");
+  return {
+    accountReference: body.accountReference ?? input.accountReference,
+    reservationReference: body.reservationReference ?? null,
+    accountNumber: account.accountNumber,
+    accountName: account.accountName ?? input.accountName,
+    bankName: account.bankName ?? null,
+    bankCode: account.bankCode ?? null,
   };
 }

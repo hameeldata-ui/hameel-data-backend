@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import type { Express, Request, Response } from "express";
 import express from "express";
-import { claimMonnifyWebhookEvent, getMonnifyPaymentByReference, getPaystackPaymentByReference, markMonnifyWebhookEventProcessed, releaseMonnifyWebhookEvent, verifyAndCreditMonnifyTopup, verifyAndCreditPaystackTopup, verifyAndPayPaystackDataOrder } from "./db";
+import { claimMonnifyWebhookEvent, creditMonnifyReservedAccountTransfer, getMonnifyPaymentByReference, getPaystackPaymentByReference, markMonnifyWebhookEventProcessed, releaseMonnifyWebhookEvent, verifyAndCreditMonnifyTopup, verifyAndCreditPaystackTopup, verifyAndPayPaystackDataOrder } from "./db";
 import { dispatchDataFulfillment } from "./fulfillment";
 import { getPaystackSecret } from "./paystack";
 import { authenticateCheapDataHubWebhook, parseCheapDataHubWebhook, reconcileCheapDataHubWebhook } from "./cheapdatahubWebhook";
@@ -170,6 +170,7 @@ export function registerPaymentWebhooks(app: Express) {
       paymentStatus: event.eventData?.paymentStatus ?? null,
       amountPaid: event.eventData?.amountPaid ?? null,
       currency: event.eventData?.currency ?? null,
+      accountNumber: event.eventData?.accountNumber ?? null,
     });
 
     // Only a successful collection can credit a wallet. Other Monnify events are
@@ -194,6 +195,22 @@ export function registerPaymentWebhooks(app: Express) {
       }
       const payment = await getMonnifyPaymentByReference(reference);
       if (!payment) {
+        const accountNumber = event.eventData?.accountNumber?.trim();
+        const transactionReference = event.eventData?.transactionReference?.trim();
+        if (accountNumber && transactionReference && event.eventData?.amountPaid !== undefined) {
+          const reservedResult = await creditMonnifyReservedAccountTransfer({
+            accountNumber,
+            transactionReference,
+            paymentReference: event.eventData.paymentReference,
+            amountPaid: event.eventData.amountPaid,
+            currency: event.eventData.currency ?? event.eventData.currencyCode,
+            status: event.eventData.paymentStatus,
+            payload: rawBody.toString("utf8"),
+          });
+          await markMonnifyWebhookEventProcessed(eventId);
+          res.status(200).json({ accepted: true, credited: reservedResult.credited, reservedAccount: true });
+          return;
+        }
         // Acknowledge unknown references without creating a wallet credit. The
         // transaction can be investigated from the Monnify dashboard later.
         await markMonnifyWebhookEventProcessed(eventId);
